@@ -11,9 +11,9 @@ bool initialized = false;
 
 static void initialize() {
   if (initialized) return;
-  IotsaSerial.println("display: setup, pausing...");
+  IFDEBUG IotsaSerial.println("display: setup, pausing...");
   delay(4000);
-  IotsaSerial.println("display: setup:");
+  IFDEBUG IotsaSerial.println("display: setup:");
   Wire.begin(SDA_PIN, SCL_PIN);
   u8g2.begin();
   initialized = true;
@@ -26,9 +26,11 @@ static void displayString(const char *msg1, const char *msg2, const char *msg3) 
   if (msg2) u8g2.drawStr(0,23,msg2);	// write something to the internal memory
   if (msg3) u8g2.drawStr(0,36,msg3);	// write something to the internal memory
   u8g2.sendBuffer();					// transfer internal memory to the display
-  if (msg1) IotsaSerial.printf("display: 1: %s\n", msg1);
-  if (msg2) IotsaSerial.printf("display: 2: %s\n", msg2);
-  if (msg3) IotsaSerial.printf("display: 3: %s\n", msg3);
+  IFDEBUG {
+    if (msg1) IotsaSerial.printf("display: 1: %s\n", msg1);
+    if (msg2) IotsaSerial.printf("display: 2: %s\n", msg2);
+    if (msg3) IotsaSerial.printf("display: 3: %s\n", msg3);
+  }
 }
 
 void DisplayMod::setup() {
