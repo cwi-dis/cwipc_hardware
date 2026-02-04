@@ -16,7 +16,9 @@ const unsigned long realsense_pulse_duration = 200;
 enum SyncSource {
   FREE,
   REALSENSE,
-  GENLOCK
+  GENLOCK,
+  LTC,
+  _SYNC_SOURCE_COUNT, // Sentinel, not a valid SyncSource, here to know the number of elements
 };
 
 inline const char *syncSourceToString(enum SyncSource syncsource) {
@@ -24,6 +26,7 @@ inline const char *syncSourceToString(enum SyncSource syncsource) {
     case FREE: return "Free";
     case REALSENSE: return "RealSense";
     case GENLOCK: return "Genlock";
+    case LTC: return "LTC";
   }
   return "Unknown";
 }
@@ -64,6 +67,36 @@ int divider = 1;
 // Current outgoing FPS (frames per second)
 float fps_out;
 
+bool sync_pin_interruptable = true;
+
+///
+/// The variables below are all for LTC decoding
+///
+
+// The sync word that marks the start of an LTC frame
+const uint16_t ltc_sync_word = 0b0011111111111101;
+
+// Buffer for the sync in signal
+uint16_t sync_in_buffer = 0;
+
+// The time of the last edge in the sync_in input (microseconds)
+unsigned long sync_in_last_edge_micros = 0;
+
+// Flag to indicate where it is necessary to wait for half a bit
+bool wait_for_half_a_bit = false;
+
+// Whether the buffer has already been reset due to being half a bit off
+bool buffer_already_reset = false;
+
+// Estimated clock frequency in microseconds
+unsigned long sync_in_clock_freq_micros = 0;
+bool sync_in_clock_frequency_detected = false;
+
+// Clock frequency estimation
+#define NUM_EDGES_FOR_CLOCK_ESTIMATION 100
+unsigned long sync_in_delta_micros[NUM_EDGES_FOR_CLOCK_ESTIMATION];
+unsigned int sync_in_edge_count = 0;
+
 
 // Static function to handle the output trigger
 void outputSyncPulse() {
@@ -86,9 +119,7 @@ void outputSyncPulse() {
 
 }
 
-// Static function to handle the input trigger
-void inputTrigger() {
-  unsigned long now = micros();
+void inputTriggerWithTime(unsigned long now) {
   if (last_input_micros > 0) {
     unsigned long delta = now - last_input_micros;
     fps_in = 1000000.0 / delta;
@@ -102,9 +133,176 @@ void inputTrigger() {
   } 
 }
 
+// Output a sync pulse for every input sync pulse divided by the divider
+void inputTrigger() {
+  // This is a critical section, if a trigger gets delayed then the images will be out of sync.
+  // Ideally we would remove the interruptions but this causes instruction access fault errors.
+  // noInterrupts();
+
+  inputTriggerWithTime(micros());
+  
+  // interrupts();
+}
+
+void resetLTCState() {
+  sync_in_edge_count = 0;
+  sync_in_clock_frequency_detected = false;
+  sync_in_buffer = 0;
+  wait_for_half_a_bit = false;
+  buffer_already_reset = false;
+}
+
+// Estimate the sync in clock frequency using NUM_EDGES_FOR_CLOCK_ESTIMATION input (half) bits
+void detectClockFrequency() {
+  unsigned long now = micros();  
+  if (sync_in_edge_count < NUM_EDGES_FOR_CLOCK_ESTIMATION) {
+    if (sync_in_last_edge_micros > 0){
+      sync_in_delta_micros[sync_in_edge_count] = now - sync_in_last_edge_micros;
+      sync_in_edge_count++;
+    }
+  } else {
+    // First find the value of 1 and half bit by doing the average, so that we can separate bit from half bits
+    float avg_delta = 0;
+    for (unsigned int i=0; i<NUM_EDGES_FOR_CLOCK_ESTIMATION; i++) {
+      avg_delta += sync_in_delta_micros[i];
+    }
+    avg_delta /= NUM_EDGES_FOR_CLOCK_ESTIMATION;
+
+    // Then estimate the clock frequency by doing the average, where the full bits times are halved
+    sync_in_clock_freq_micros = 0;
+    for (unsigned int i=0; i<NUM_EDGES_FOR_CLOCK_ESTIMATION; i++) {
+      if (sync_in_delta_micros[i] < avg_delta) {
+        sync_in_clock_freq_micros += sync_in_delta_micros[i];
+      } else {
+        sync_in_clock_freq_micros += sync_in_delta_micros[i] / 2;
+      }
+    }
+    
+    sync_in_clock_freq_micros = round(sync_in_clock_freq_micros / NUM_EDGES_FOR_CLOCK_ESTIMATION);
+    IotsaSerial.printf("Detected LTC clock frequency: %lu microseconds\n", sync_in_clock_freq_micros);
+
+    sync_in_clock_frequency_detected = true;
+  }
+  sync_in_last_edge_micros = now;
+}
+
+bool isClockOutOFSync(unsigned long time_delta) {
+  // As the LTC is DM encoded, there must be an edge every 2 clock cycles, so mark as out of sync
+  // if we have not seen an edge in 4 clock cycles
+  if (time_delta > sync_in_clock_freq_micros * 4) {
+    IotsaSerial.printf("Out of sync, %lu > %lu microseconds\n", time_delta, sync_in_clock_freq_micros * 4);
+    return true;
+  } 
+  
+  // Same for too short time delta with the last edge
+  if (time_delta < sync_in_clock_freq_micros * 0.5) {
+    IotsaSerial.printf("Out of sync, %lu < %lu microseconds\n", time_delta, round(sync_in_clock_freq_micros * 0.5));
+    return false;
+  }
+  
+  return false;
+}
+
+void printBitsInUInt16(uint16_t v) {
+  for (int i = 15; i >= 0; --i) {
+    IotsaSerial.print((v >> i) & 1);
+  }
+}
+
+// Output a sync pulse for every input LTC package divided by the divider
+// LTC uses Differential Manchester (DM) encoding
+// In DM, each bit has 1 or 2 transitions
+// A 0 has 1 transition (at the end)
+// A 1 has 2 transitions (at the middle and at the end)
+// https://en.wikipedia.org/wiki/Differential_Manchester_encoding
+void detectLTCSyncWord() {
+  unsigned long now = micros();
+
+  unsigned long time_delta = now - sync_in_last_edge_micros;
+
+  if (!sync_in_clock_frequency_detected || isClockOutOFSync(time_delta)) {
+    resetLTCState();
+    sync_in_last_edge_micros = now;
+    return;
+  }
+
+  unsigned long one_half_clock_freq = round(sync_in_clock_freq_micros * 1.5);
+
+  if (wait_for_half_a_bit) {
+    wait_for_half_a_bit = false;
+    sync_in_last_edge_micros = now;
+    if (time_delta < one_half_clock_freq) {
+      return;
+    }
+    
+    if (!buffer_already_reset) {
+      // We are half a bit off with the clock, reset the buffer
+      sync_in_buffer = 0;
+      IotsaSerial.printf("Reseting the buffer, %lu > %lu microseconds\n", time_delta, one_half_clock_freq);
+      buffer_already_reset = true;
+    } else {
+      IotsaSerial.printf("Buffer already reset, clock must be out of sync, %lu > %lu microseconds\n", time_delta, one_half_clock_freq);
+      resetLTCState();
+      sync_in_last_edge_micros = now;
+    }
+    
+    return;
+  }
+  
+  // If the time delta is about the clock frequency, it's a 1
+  // If it's about double the clock frequency, it's a 0
+  // The threshold for this is set at 1.5 times the clock frequency
+  if (time_delta < one_half_clock_freq) {
+    sync_in_buffer = (sync_in_buffer << 1) | 1;
+    wait_for_half_a_bit = true;
+  } else {    
+    sync_in_buffer = (sync_in_buffer << 1) | 0;
+    wait_for_half_a_bit = false;
+  }
+  
+  if (sync_in_buffer == ltc_sync_word) {
+    inputTriggerWithTime(now);
+    sync_in_buffer = 0;
+  }
+  
+  sync_in_last_edge_micros = now;
+}
+
+unsigned long initPulseCount = 0;
+
+void inputTriggerLTC(){
+  // Ideally we would remove the interruptions
+  // However each pulse comes every 200 microseconds for a 30 FPS signal
+  // Starving the system from interruptions that long causes it to misbehave.
+  // noInterrupts();
+
+  // Ignore the first 10000 pulses, this leaves the board some time to initialize properly
+  if(initPulseCount < 10000){
+    initPulseCount += 1;
+    sync_in_last_edge_micros = micros();
+    return;
+  }
+
+  if(!sync_in_clock_frequency_detected){
+    detectClockFrequency();
+  } else {
+    detectLTCSyncWord();
+  }
+
+  // interrupts();
+}
+
 void IotsaRSSyncToolMod::setup() {
   pinMode(PIN_SYNC_OUT_REALSENSE, OUTPUT);
   pinMode(PIN_SYNC_OUT_GENLOCK, OUTPUT);
+
+  if (digitalPinToInterrupt(PIN_SYNC_IN) == -1) {
+    IotsaSerial.printf("Pin %d is an invalid interrupt pin!", PIN_SYNC_IN);
+    display.display("In pin error", 0, 0, 0);
+    sync_pin_interruptable = false;
+    return;
+  }
+  
   configLoad();
 }
 
@@ -137,6 +335,9 @@ void IotsaRSSyncToolMod::update_vars() {
   fps_out = 0;
   last_input_micros = micros();
   display_next_micros = 0;
+
+  resetLTCState();
+
   // Clear the old timer or interrupt
   if (free_timer) {
     timerAlarmDisable(free_timer);
@@ -149,18 +350,28 @@ void IotsaRSSyncToolMod::update_vars() {
     input_interrupt_configured = false;
   }
   // Now setup the timer or the interrupt
-  if (syncsource == FREE) {
-    free_timer = timerBegin(0, 80, true);
-    timerAttachInterrupt(free_timer, inputTrigger, true);
-    timerAlarmWrite(free_timer, free_interval, true);
-    timerAlarmEnable(free_timer);
-  } else {
-    // Realsense or Genlock. Hope these can be handled identically.
-    pinMode(PIN_SYNC_IN, INPUT);
-    attachInterrupt(PIN_SYNC_IN, inputTrigger, RISING);
-    input_interrupt_configured = true;
-  }
-  
+  switch(syncsource) {
+    case FREE: 
+        free_timer = timerBegin(0, 80, true);
+        timerAttachInterrupt(free_timer, inputTrigger, true);
+        timerAlarmWrite(free_timer, free_interval, true);
+        timerAlarmEnable(free_timer);
+        break;
+    case REALSENSE:
+    case GENLOCK:
+      pinMode(PIN_SYNC_IN, INPUT);
+      attachInterrupt(PIN_SYNC_IN, inputTrigger, RISING);
+      input_interrupt_configured = true;
+      break;
+    case LTC:
+      pinMode(PIN_SYNC_IN, INPUT);
+      attachInterrupt(PIN_SYNC_IN, inputTriggerLTC, CHANGE);
+      input_interrupt_configured = true;
+      break;
+    default:
+      IotsaSerial.printf("Error: Unknown sync source %d\n", syncsource);
+      break;
+  }  
 }
 
 String IotsaRSSyncToolMod::info() {
@@ -191,7 +402,7 @@ void IotsaRSSyncToolMod::handler()
   }
   if (server->hasArg("syncsource")) {
     int s_syncsource = server->arg("syncsource").toInt();
-    if (s_syncsource >= 0 && s_syncsource <= 2) {
+    if (s_syncsource >= 0 && s_syncsource < _SYNC_SOURCE_COUNT) {
       syncsource = (enum SyncSource)s_syncsource;
       anyChanged = true;
     } else {
@@ -205,7 +416,7 @@ void IotsaRSSyncToolMod::handler()
   if (errorStr) message += errorStr;
   message += "<form method='get'>";
   message += "Sync source: <select name='syncsource'>";
-  for(int i=0; i<=2; i++) {
+  for(int i=0; i< _SYNC_SOURCE_COUNT; i++) {
     message += "<option value='" + String(i) + "'";
     if (i == (int)syncsource) message += " selected";
     message += ">" + String(syncSourceToString((enum SyncSource)i)) + "</option>";
@@ -220,6 +431,10 @@ void IotsaRSSyncToolMod::handler()
 };
 
 void IotsaRSSyncToolMod::loop() {
+  if (!sync_pin_interruptable) {
+    return;
+  }
+
   unsigned long now = micros();
   if (realsense_reset_micros > 0 && now >= realsense_reset_micros) {
     digitalWrite(PIN_SYNC_OUT_REALSENSE, LOW);
