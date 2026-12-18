@@ -102,7 +102,7 @@ void step() {
 }
 
 void show_clapboard() {
-  IFDEBUG IotsaSerial.println("clapboard");
+  IOTSA_LOG_DEBUG("graycounter", "clapboard");
   uint32_t onColor = pixels.Color(RED_I, 0, BLUE_I);
   pixels.clear();
   pixels.setPixelColor(0, pixels.Color(RED_I, 0, 0));
@@ -132,8 +132,9 @@ void IotsaGraycounterMod::setup() {
   initStrip();
   configLoad();
 }
-void IotsaGraycounterMod::serverSetup() {
-  server->on("/graycounter", std::bind(&IotsaGraycounterMod::handler, this));
+void IotsaGraycounterMod::lateSetup() {
+  api.setup("graycounter", true, true);
+  name = "graycounter";
 }
 
 void IotsaGraycounterMod::configLoad() {
@@ -161,63 +162,64 @@ void IotsaGraycounterMod::configSave() {
 void IotsaGraycounterMod::update_vars() {
   interval_us = (ulong)(1000000.0 / (2*target_fps));
   next_clapboard_us = micros() + (clapboard * 1000000);
+  keep_awake();
+  IOTSA_LOG_DEBUG("graycounter", "interval_us=%lu, next_clapboard_us=%lu, sleep_after_millis_time=%d", interval_us, next_clapboard_us, sleep_after_millis_time);
+}
+
+// Every access over the network postpones the power-down.
+void IotsaGraycounterMod::keep_awake() {
   sleep_after_millis_time = millis() + (wake_duration * 1000);
-  IFDEBUG IotsaSerial.printf("interval_us=%ld, next_clapboard_us=%ld, sleep_after_millis_time=%ld\n", interval_us, next_clapboard_us, sleep_after_millis_time);
 }
 
 String IotsaGraycounterMod::info() {
   String message = "<p>Flashes a LED strip to allow determining whether multiple video cameras capture in sync.<br>See <a href=\"/graycounter\">/graycounter</a> to change settings</p>";
   return message;
 };
-void IotsaGraycounterMod::handler() 
-{
-  bool anyChanged = false;
-  if (server->hasArg("RED_I")) {
-    RED_I = server->arg("RED_I").toInt();
-    anyChanged = true;
-  }
-  if (server->hasArg("GREEN_I")) {
-    GREEN_I = server->arg("GREEN_I").toInt();
-    anyChanged = true;
-  }
-  if (server->hasArg("BLUE_I")) {
-    BLUE_I = server->arg("BLUE_I").toInt();
-    anyChanged = true;
-  }
-  if (server->hasArg("target_fps")) {
-    target_fps = server->arg("target_fps").toFloat();
-    anyChanged = true;
-  }
-  if (server->hasArg("clapboard")) {
-    clapboard = server->arg("clapboard").toInt();
-    anyChanged = true;
-  }
-  if (server->hasArg("wake_duration")) {
-    wake_duration = server->arg("wake_duration").toInt();
-    anyChanged = true;
-  }
-  if (anyChanged) {
-    configSave();
-  }
-  String message = "<html><head><title>Graycounter configuration</title></head><body><h1>Graycounter configuration</h1>";
-  message += "<form method='get'>";
-  message += "<h3>LED brightness</h3>";
-  message += "Intensity R: <input name='RED_I' value='" + String(RED_I) + "'><br>";
-  message += "Intensity G: <input name='GREEN_I' value='" + String(GREEN_I) + "'><br>";
-  message += "Intensity B: <input name='BLUE_I' value='" + String(BLUE_I) + "'><br>";
-  message += "<h3>Pattern timing</h3>";
-  message += "Target frame rate: <input name='target_fps' value='" + String(target_fps) + "'>";
-  message += "<I>(pattern will change at twice this rate)</i><br>";
-  message += "Clapboard interval: <input name='clapboard' value='" + String(clapboard) + "'>";
-  message += "<I>(Every so many seconds all LEDs will be the same color for 2 frame durations)</I><br>";
-  message += "<h3>Power saving</h3>";
-  message += "Wake duration: <input name='wake_duration' value='" + String(wake_duration) + "'>";
-  message += "<I>(After this many seconds the device will power off)</I><br>";
-  message += "<br>";
-  message += "<input type='submit'></form>";
-  server->send(200, "text/html", message);
-  update_vars(); // Really only needs to set the sleep time...
-};
+void IotsaGraycounterMod::putHandler(IotsaApiContext& ctx) {
+  keep_awake();
+  ctx.arg("RED_I", RED_I, IotsaApiContext::Saved);
+  ctx.arg("GREEN_I", GREEN_I, IotsaApiContext::Saved);
+  ctx.arg("BLUE_I", BLUE_I, IotsaApiContext::Saved);
+  ctx.arg("target_fps", target_fps, IotsaApiContext::Saved);
+  ctx.arg("clapboard", clapboard, IotsaApiContext::Saved);
+  ctx.arg("wake_duration", wake_duration, IotsaApiContext::Saved);
+}
+
+void IotsaGraycounterMod::getHandler(IotsaApiContext& ctx) {
+  keep_awake();
+  ctx.show("RED_I", RED_I);
+  ctx.show("GREEN_I", GREEN_I);
+  ctx.show("BLUE_I", BLUE_I);
+  ctx.show("target_fps", target_fps);
+  ctx.show("clapboard", clapboard);
+  ctx.show("wake_duration", wake_duration);
+}
+
+#ifdef IOTSA_WITH_WEB
+void IotsaGraycounterMod::formHandler_args(IotsaWebContext& ctx) {
+  keep_awake();
+  ctx.arg("RED_I", RED_I, IotsaWebContext::Saved);
+  ctx.arg("GREEN_I", GREEN_I, IotsaWebContext::Saved);
+  ctx.arg("BLUE_I", BLUE_I, IotsaWebContext::Saved);
+  ctx.arg("target_fps", target_fps, IotsaWebContext::Saved);
+  ctx.arg("clapboard", clapboard, IotsaWebContext::Saved);
+  ctx.arg("wake_duration", wake_duration, IotsaWebContext::Saved);
+}
+
+void IotsaGraycounterMod::formHandler_fields(IotsaWebContext& ctx) {
+  if (!ctx.includesSettings()) return;
+  IotsaWebContext::Form form(ctx, "Set");
+  ctx << "<h3>LED brightness</h3>";
+  ctx.showField("Intensity R", "RED_I", RED_I, IotsaWebContext::Saved);
+  ctx.showField("Intensity G", "GREEN_I", GREEN_I, IotsaWebContext::Saved);
+  ctx.showField("Intensity B", "BLUE_I", BLUE_I, IotsaWebContext::Saved);
+  ctx << "<h3>Pattern timing</h3>";
+  ctx.showField("Target frame rate", "target_fps", target_fps, IotsaWebContext::Saved, "pattern will change at twice this rate");
+  ctx.showField("Clapboard interval", "clapboard", clapboard, IotsaWebContext::Saved, "every so many seconds all LEDs will be the same color for 2 frame durations");
+  ctx << "<h3>Power saving</h3>";
+  ctx.showField("Wake duration", "wake_duration", wake_duration, IotsaWebContext::Saved, "after this many seconds the device will power off");
+}
+#endif // IOTSA_WITH_WEB
 
 void IotsaGraycounterMod::loop() {
   ulong now_us = micros();

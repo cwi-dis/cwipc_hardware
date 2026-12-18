@@ -306,8 +306,9 @@ void IotsaRSSyncToolMod::setup() {
   configLoad();
 }
 
-void IotsaRSSyncToolMod::serverSetup() {
-  server->on("/rssynctool", std::bind(&IotsaRSSyncToolMod::handler, this));
+void IotsaRSSyncToolMod::lateSetup() {
+  api.setup("rssynctool", true, true);
+  name = "rssynctool";
 }
 
 void IotsaRSSyncToolMod::configLoad() {
@@ -383,52 +384,56 @@ String IotsaRSSyncToolMod::info() {
   return message;
 };
 
-void IotsaRSSyncToolMod::handler() 
-{
-  const char *errorStr = nullptr;
-  bool anyChanged = false;
-  if (server->hasArg("divider")) {
-    divider = server->arg("divider").toInt();
-    anyChanged = true;
-  }
-  if (server->hasArg("fps_free")) {
-    float s_fps_free = server->arg("fps_free").toFloat();
+// The settings, for both the REST API and the web form. A change goes through
+// configSave(), which calls update_vars().
+template<typename Ctx> static void putSettings(Ctx& ctx) {
+  ctx.arg("divider", divider, Ctx::Saved);
+  float s_fps_free = fps_free;
+  if (ctx.arg("fps_free", s_fps_free, Ctx::Saved)) {
     if (s_fps_free > 0) {
       fps_free = s_fps_free;
-      anyChanged = true;
     } else {
-      errorStr = "<p><em>Error: Invalid fps_free</em></p>";
+      ctx.error(400, "Invalid fps_free");
     }
   }
-  if (server->hasArg("syncsource")) {
-    int s_syncsource = server->arg("syncsource").toInt();
+  int s_syncsource = (int)syncsource;
+  if (ctx.arg("syncsource", s_syncsource, Ctx::Saved)) {
     if (s_syncsource >= 0 && s_syncsource < _SYNC_SOURCE_COUNT) {
       syncsource = (enum SyncSource)s_syncsource;
-      anyChanged = true;
     } else {
-      errorStr = "<p><em>Error: Invalid sync source</em></p>";
+      ctx.error(400, "Invalid sync source");
     }
-  } 
-  if (anyChanged) {
-    configSave();
   }
-  String message = "<html><head><title>Sync generator configuration</title></head><body><h1>Sync generator configuration</h1>";
-  if (errorStr) message += errorStr;
-  message += "<form method='get'>";
-  message += "Sync source: <select name='syncsource'>";
-  for(int i=0; i< _SYNC_SOURCE_COUNT; i++) {
-    message += "<option value='" + String(i) + "'";
-    if (i == (int)syncsource) message += " selected";
-    message += ">" + String(syncSourceToString((enum SyncSource)i)) + "</option>";
-  }
-  message += "</select><br>";
-  message += "FPS when free-running: <input name='fps_free' value='" + String(fps_free) + "'><br>";
-  message += "Divider: <input name='divider' value='" + String(divider) + "'><br>";
-  message += "<br>";
-  message += "<input type='submit'></form>";
-  server->send(200, "text/html", message);
-  update_vars(); // Really only needs to set the sleep time...
-};
+}
+
+void IotsaRSSyncToolMod::putHandler(IotsaApiContext& ctx) {
+  putSettings(ctx);
+}
+
+void IotsaRSSyncToolMod::getHandler(IotsaApiContext& ctx) {
+  ctx.show("syncsource", (int)syncsource);
+  ctx.show("fps_free", fps_free);
+  ctx.show("divider", divider);
+  ctx.show("fps_in", fps_in);
+  ctx.show("fps_out", fps_out);
+}
+
+#ifdef IOTSA_WITH_WEB
+void IotsaRSSyncToolMod::formHandler_args(IotsaWebContext& ctx) {
+  putSettings(ctx);
+}
+
+void IotsaRSSyncToolMod::formHandler_fields(IotsaWebContext& ctx) {
+  if (!ctx.includesSettings()) return;
+  static const char * const syncSourceNames[_SYNC_SOURCE_COUNT] = {
+    syncSourceToString(FREE), syncSourceToString(REALSENSE), syncSourceToString(GENLOCK), syncSourceToString(LTC),
+  };
+  IotsaWebContext::Form form(ctx, "Set");
+  ctx.showChoice("Sync source", "syncsource", (int)syncsource, syncSourceNames, _SYNC_SOURCE_COUNT, IotsaWebContext::Saved);
+  ctx.showField("FPS when free-running", "fps_free", fps_free, IotsaWebContext::Saved);
+  ctx.showField("Divider", "divider", divider, IotsaWebContext::Saved);
+}
+#endif // IOTSA_WITH_WEB
 
 void IotsaRSSyncToolMod::loop() {
   if (!sync_pin_interruptable) {

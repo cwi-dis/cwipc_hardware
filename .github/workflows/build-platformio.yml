@@ -1,0 +1,54 @@
+# Build-only check that every PlatformIO project in Arduino/ still compiles
+# (cwi-dis/cwipc_hardware#2). Based on cwi-dis/iotsa's build-platformio.yml,
+# without its generated matrix: the projects here are listed by hand.
+# Arduino/historical/ is deliberately not built.
+#
+# The iotsa projects depend on iotsa's develop branch, which is fetched fresh on
+# every run (project-local .pio is not cached). The monthly schedule catches iotsa
+# or platform changes that break the build while this repo itself is quiet.
+name: build-platformio
+on:
+  push:
+    paths-ignore:
+    - '**.md'
+  pull_request:
+  schedule:
+  - cron: '17 4 3 * *'
+  workflow_dispatch:
+  repository_dispatch:
+    types: [rebuild]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+        - GrayCounter
+        - RSSyncTool
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Cache PlatformIO
+      uses: actions/cache@v6
+      with:
+        path: ~/.platformio
+        key: ${{ runner.os }}-pio-${{ matrix.project }}-${{ hashFiles(format('Arduino/{0}/*.ini', matrix.project)) }}
+
+    - name: Set up Python
+      uses: actions/setup-python@v7
+
+    - name: Install PlatformIO
+      run: |
+        python -m pip install --upgrade pip
+        pip install platformio
+        # The espressif32 tool-esptoolpy needs intelhex but doesn't declare it.
+        # Workaround tracked in cwi-dis/iotsa#322, blocked on
+        # platformio/platform-espressif32#1632.
+        pip install intelhex
+
+    - name: Build
+      working-directory: Arduino/${{ matrix.project }}
+      run: pio run

@@ -6,11 +6,10 @@ public:
     virtual void display(const char *syncsource, float fps_in, float fps_out, int divider) = 0;
 };
 
-class DisplayMod : public IotsaMod, public DisplayInterface {
+class DisplayMod : public IotsaBaseModule, public DisplayInterface {
 public:
-    DisplayMod(IotsaApplication &_app) : IotsaMod(_app) {}
+    using IotsaBaseModule::IotsaBaseModule;
     void setup() override;
-    void serverSetup() override {};
     void loop() override;
     String info() override { return "";};
     virtual void display(const char *syncsource, float fps_in, float fps_out, int divider) override;

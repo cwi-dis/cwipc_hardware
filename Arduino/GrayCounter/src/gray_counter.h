@@ -1,16 +1,24 @@
 #include "iotsa.h"
+#include "iotsaApi.h"
 
-class IotsaGraycounterMod : public IotsaMod {
+class IotsaGraycounterMod : public IotsaModule {
 public:
-    IotsaGraycounterMod(IotsaApplication &_app) : IotsaMod(_app) {}
+    using IotsaModule::IotsaModule;
     void setup() override;
-    void serverSetup() override;
+    void lateSetup() override;
     void loop() override;
     String info() override;
 protected:
     void configLoad() override;
     void configSave() override;
+    void putHandler(IotsaApiContext& ctx) override;
+    void getHandler(IotsaApiContext& ctx) override;
+#ifdef IOTSA_WITH_WEB
+    String webTitle() override { return "Graycounter configuration"; }
+    void formHandler_args(IotsaWebContext& ctx) override;
+    void formHandler_fields(IotsaWebContext& ctx) override;
+#endif
 private:
-    void handler();
     void update_vars();
+    void keep_awake();
 };
