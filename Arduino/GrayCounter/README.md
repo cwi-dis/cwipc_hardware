@@ -74,9 +74,21 @@ When you `RESET` the board it will go through the whole sequence, and after that
 
 The first and last LEDs are fixed: RED and BLUE. All other LEDs are either GREEN or OFF, and show the Gray code.
 
-> Except for a _Clapperboard Pattern_ shown at an interval (default ever two seconds) when all LEDs will pight up in pink for the duration of two frames. These are very useful to get a first coarse-grained synchronization.
+> Except for a _Clapperboard Pattern_ shown at an interval (default every 5 seconds) when all data LEDs light up in pink, by default for the duration of two frames (_Clapboard duration_). These are very useful to get a first coarse-grained synchronization. The counter keeps counting during the clapboard, so the value afterwards is where it would have been without it.
+
+The counter steps at exactly twice the _Target frame rate_ on average: step _k_ starts at _k_ / (2 × fps) seconds after the start. Its value is the step number modulo 2<sup>16</sup>.
 
 Maybe one day we will add the code to `cwipc_register` so that it can automatically find the LED strips in the captured RGB images, but for now you have do this yourself (you, the human):
 
 - Capture a set of RGB images, one from each camera, that you expect to be synchronized.
 - The gray codes changes every half-frame, so all cameras are expected to see the same pattern with one "LED of uncertainty"
+## Reading the GrayCounter over the network
+
+While the GrayCounter is awake, `GET http://<name>.local/api/graycounter` returns its settings and what the strip shows at the moment of the reply (JSON). Every request also postpones the power-down by _Wake duration_.
+
+- `RED_I`, `GREEN_I`, `BLUE_I`, `target_fps`, `clapboard`, `clapboard_frames`, `wake_duration`: the settings, as on the web page. `PUT` changes them.
+- `step`: the number of steps since the start. The strip shows `step` modulo 2<sup>16</sup> in Gray code.
+- `ms_since_step`: how long ago (ms) this step started.
+- `ms_since_clapboard_start`, `ms_since_clapboard_end`: how long ago (ms) the most recent clapboard started and ended. During a clapboard its end is still to come, so `ms_since_clapboard_end` is negative. Both are missing before the first clapboard.
+
+The times are relative to the moment of the reply, so the GrayCounter needs no synchronised clock. To convert them to your own clock, take the moment you received the reply; half the round-trip time is the uncertainty.
