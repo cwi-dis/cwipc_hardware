@@ -107,7 +107,11 @@ void refreshStrip() {
 }
 
 void show_step() {
-  grayValue = step_num ^ (step_num >> 1);
+  // The strip shows the step modulo 2^16: the Gray code of the low 16 bits. The
+  // low 16 bits of the Gray code of the whole step would differ in bit 15 once
+  // the step passes 65535, and the strip would count down (cwi-dis/cwipc_hardware#5).
+  uint32_t shown = step_num & 0xFFFF;
+  grayValue = shown ^ (shown >> 1);
   uint32_t tmpGray = grayValue;
   for(int i=0; i<32; i++) {
     grayBits[i] = tmpGray & 1;
