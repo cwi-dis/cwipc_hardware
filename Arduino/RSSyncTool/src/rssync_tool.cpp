@@ -341,7 +341,7 @@ void IotsaRSSyncToolMod::update_vars() {
 
   // Clear the old timer or interrupt
   if (free_timer) {
-    timerAlarmDisable(free_timer);
+    timerStop(free_timer);
     timerDetachInterrupt(free_timer);
     timerEnd(free_timer);
     free_timer = NULL;
@@ -353,10 +353,9 @@ void IotsaRSSyncToolMod::update_vars() {
   // Now setup the timer or the interrupt
   switch(syncsource) {
     case FREE: 
-        free_timer = timerBegin(0, 80, true);
-        timerAttachInterrupt(free_timer, inputTrigger, true);
-        timerAlarmWrite(free_timer, free_interval, true);
-        timerAlarmEnable(free_timer);
+        free_timer = timerBegin(1000000); // Counts microseconds
+        timerAttachInterrupt(free_timer, inputTrigger);
+        timerAlarm(free_timer, free_interval, true, 0); // Repeat forever
         break;
     case REALSENSE:
     case GENLOCK:
