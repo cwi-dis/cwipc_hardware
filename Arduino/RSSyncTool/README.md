@@ -43,11 +43,20 @@ This should all work automatically. If it doesn't you can force the device into 
 You can also use the `PlatformIO: Serial Monitor` command in VSCode (there is also a button at the bottom bar in VSCode) to launch only the serial output monitor.
 And the `PlatformIO: Upload` command to only do the flashing. 
 
+> **Devices flashed before 2026-12-30** have another partition table. They need to be flashed over USB once more, and lose their settings. After that, new versions can also be installed over WiFi, with `iotsa ota`.
+
 Once the device has been flashed it will boot to Iotsa, it has a default name and will create a corresponding WiFi network. The name will be something like `iotsa123456`, the Wifi network `config-iotsa123456`.
 
 Connect to that WiFi network and visit `http://config123456.local` with your web browser. Give the device a name, let's say `syncer`. Reboot it (although it may do this of its own accord when you rename it).
 
 It is now called `syncer.local` and it will create a WiFi network `config-syncer`.
+
+If you have the [iotsa command line tool](https://github.com/cwi-dis/iotsa/tree/develop/extras/python) and a computer with Bluetooth you can also set the name without changing to another WiFi network:
+
+```
+iotsa bleTargets
+iotsa -t iotsa123456 --protocol hps config hostName=syncer
+```
 
 For this device it is best to leave it at that, and not connect the device to you local WiFi network.
 
@@ -70,6 +79,13 @@ Here you can set where the input signal comes from:
 - `Free` means the device creates its own sync signal, and you can set the FPS of this signal.
 - `LTC` is Linear Time Code input, it will send a pulse after detecting the sync word of the timecode data frame.
   - This is compatible with the LTC output of timecode generators like the [Lockit](https://ambient.de/en/collections/timecode-metadata), the [UltraSync](https://www.atomos.com/wireless-sync/) or the [Tentacle Sync](https://tentaclesync.com).
+
+The same settings are available over Bluetooth, for example to let the device create its own 30 fps signal:
+
+```
+iotsa -t syncer --protocol hps xConfig rssynctool syncsource=int:0 fps_free=float:30
+iotsa -t syncer --protocol hps xInfo rssynctool
+```
 
 You can further control the output sync via:
 
