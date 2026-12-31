@@ -64,6 +64,19 @@ Here is the complete result:
 
 Your settings will be remembered.
 
+### Setting up over Bluetooth
+
+If you have the [iotsa command line tool](https://github.com/cwi-dis/iotsa/tree/develop/extras/python) and a computer with Bluetooth you can also set the name of a new board, and connect it to your WiFi network, without changing to another WiFi network. Reset the board first: Bluetooth is only available while the LEDs are flashing.
+
+```
+iotsa bleTargets
+iotsa -t iotsa12345678 --protocol hps config hostName=graystrip wifiConfig ssid=MyNetwork ssidPassword=MyPassword
+```
+
+The first command shows the name of the new board, use that in the second one. Keep `hostName` first: once the board has WiFi settings, changing the name needs configuration mode. Reset the board again if it does not show up as `http://graystrip.local`.
+
+Leave out `wifiConfig` and what follows it if you only want to set the name.
+
 
 ## Use
 
